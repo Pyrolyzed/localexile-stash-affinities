@@ -98,6 +98,7 @@ public sealed class Catalogue
         _gemKeys = new(() => OneEach(Gems().Select(g => (g.Value, g.Label))));
         _affixChoices = new(() => [.. _affixes.Values.Where(a => a.Label.Length > 0 && a.PickedAs == a.Key).Select(a => new Choice(a.Key, a.Label, a.Detail)).OrderBy(c => c.Label, StringComparer.Ordinal)]);
         _statChoices = new(StatLines);
+        _given = new(Given);
     }
 
     static Dictionary<string, string> Column(string table, string key, string value)
@@ -160,6 +161,55 @@ public sealed class Catalogue
         if (mod.WeightFor(tags) <= 0) return null;
         bool influenced = mod.WeightFor(plain) <= 0;
         return 1 + affix.Tiers.Where(t => t.Level > mod.Level && t.WeightFor(tags) > 0 && t.WeightFor(plain) <= 0 == influenced).Select(t => t.Level).Distinct().Count();
+    }
+
+    /// <summary>What a modifier says, in short.</summary>
+    public string Describe(ModCatalog.Mod mod) => LabelOf(mod) is { Length: > 0 } label ? label : mod.Id;
+
+    readonly Lazy<HashSet<int>> _given;
+
+    /// <summary>Whether nothing gives this prefix or suffix any more: it cannot roll, and no craft adds it.</summary>
+    public bool IsRetired(ModCatalog.Mod mod)
+    {
+        if (mod.GenerationType is not (ItemRolls.Prefix or ItemRolls.Suffix) || !_domains.Contains(mod.Domain) || _given.Value.Contains(mod.Row)) return false;
+        // Equipment, flasks and jewels: fossils', veiled, maps', tinctures' and the like go by other tables than the weights.
+        return (mod.Domain == CraftedDomain || mod.Domain is 1 or 2 or 10 or 13 or 21 && !Rolls(mod))
+            && !Elsewhere.Any(e => mod.Id.Contains(e, StringComparison.OrdinalIgnoreCase)) && !Givers.Contains(mod.Name);
+    }
+
+    // Necropolis' crafting is gone, and its tags with it.
+    static bool Rolls(ModCatalog.Mod mod) => mod.SpawnWeights.Any(w => w.Weight > 0 && !w.Tag.StartsWith("necropolis", StringComparison.Ordinal));
+
+    // What a craft or encounter adds without a weight, by parts of its id or by its name (as ItemCrafter tells them).
+    static readonly string[] Elsewhere = ["Royale", "Delve", "Recombinator", "AspectCrafted", "EnhancedMod", "BreachBody", "DeepwaterSword",
+        // An Abyss' belts, the Mutewind warband's boots and Blessing of God.
+        "SearchingJewelEffect", "MurderousJewelEffect", "HypnoticJewelEffect", "GhastlyJewelEffect", "CannotBeFrozenWarbands", "ReduceGlobalFlatManaCostStrIntMasterVendor"];
+    static readonly HashSet<string> Givers = new(new[] { "Subterranean", "of the Underground", "of Farrul", "of Saqawal", "of Fenumus", "of Craiceann" }
+        .Concat(new[] { "Guatelitzi", "Topotante", "Xopec", "Matatl", "Tacati", "Citaqualotl", "Puhuarte" }.SelectMany(a => new[] { a + "'s", "of " + a })), StringComparer.OrdinalIgnoreCase);
+
+    // The rows of the modifiers that crafts name: essences, fossils, beasts, the bench, elevated influence.
+    static HashSet<int> Given()
+    {
+        var rows = new HashSet<int>();
+        void Add(string table, Func<string, bool> column, Func<ClientRow, bool>? when = null)
+        {
+            if (!ClientTables.Has(table)) return;
+            var all = ClientTables.Table(table);
+            string[] columns = [.. all.Columns.Where(column)];
+            foreach (var row in all)
+                if (when?.Invoke(row) != false)
+                    foreach (string name in columns)
+                        foreach (object? value in row.Get(name) as object?[] ?? [row.Get(name)])
+                            if (value is long or int) rows.Add(Convert.ToInt32(value));
+        }
+        Add("Essences", c => c.Contains("ModsKey", StringComparison.OrdinalIgnoreCase) && !c.Contains("Monster", StringComparison.OrdinalIgnoreCase));
+        Add("DelveCraftingModifiers", c => c is "AddedModsKeys" or "ForcedAddModsKeys" or "SellPrice_ModsKeys");
+        Add("BestiaryFamilies", c => c == "ModsKeys");
+        Add("BestiaryRecipes", c => c == "FlaskMod");
+        Add("CraftingBenchOptions", c => c == "AddMod", r => !r.Bool("IsDisabled"));
+        Add("InfluenceModUpgrades", c => c == "UpgradedMod");
+        foreach (string special in new[] { "EclipseMods", "AfflictionEndgameWaveMods", "AfflictionRewardMapMods" }) Add(special, c => c == "ModsKey");
+        return rows;
     }
 
     // ---- Names ----
@@ -227,7 +277,8 @@ public sealed class Catalogue
         .SelectMany(g => g.Gem!.Variants.Select((v, i) => (g.Type, g.Gem, Variant: v, Index: i))).Where(g => g.Variant.Creatable || g.Gem.IsAwakened && !g.Variant.Name.StartsWith("[", StringComparison.Ordinal))
         .Select(g => new Choice(GemKey(g.Type, g.Index), g.Variant.Name, IsTransfigured(g.Gem, g.Variant) ? "transfigured" : g.Gem.IsSupport ? "support" : g.Gem.IsVaal ? "Vaal" : ""));
 
-    static bool Obtainable(ItemCatalog.BaseType t) => t.Name.Length > 0 && !t.Id.Contains("Royale", StringComparison.Ordinal) && !t.Name.Contains("Playtest", StringComparison.Ordinal)
+    /// <summary>Whether the base type is a real item's, not a placeholder's or another game mode's.</summary>
+    public static bool Obtainable(ItemCatalog.BaseType t) => t.Name.Length > 0 && !t.Id.Contains("Royale", StringComparison.Ordinal) && !t.Name.Contains("Playtest", StringComparison.Ordinal)
         && !t.Name.StartsWith("[DNT", StringComparison.Ordinal);
 
     List<Choice> StatLines()

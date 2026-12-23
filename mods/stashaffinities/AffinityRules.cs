@@ -24,6 +24,8 @@ public enum FieldKind
     Number,
     /// <summary>Yes or no.</summary>
     Flag,
+    /// <summary>How many of its own conditions the item meets.</summary>
+    Count,
 }
 
 /// <summary>Something a condition can ask of an item. Many: an item can have several of the values at once.</summary>
@@ -38,6 +40,7 @@ public static class Fields
     [
         new("text", "Search", "Search or regex", FieldKind.Text, "As the stash's own search: words are all needed, \"quotes\" keep words (or a regex) together, ! in front means without. Case does not matter."),
         new("details", "Search", "Search with affix tiers", FieldKind.Text, "As the search above, over the item's text with a line like  Prefix: Merciless, Tier 1  added for each affix."),
+        new("count", "Search", "Count", FieldKind.Count, "Holds conditions of its own and takes the item when enough of them are met: at least 2, or between 1 and 3 for a minimum and a maximum. At most 0 means none of them."),
 
         new("class", "Item", "Item class", FieldKind.Search, "Claws, Body Armours, Maps, Skill Gems..."),
         new("base", "Item", "Base type", FieldKind.Search, "The base type, whatever the item is called. Ones of the same name (Two-Stone Ring) are one choice; tell those apart by a modifier value."),
@@ -74,6 +77,7 @@ public static class Fields
         new("foulborn", "State", "Foulborn", FieldKind.Flag),
         new("vestigial", "State", "Vestigial", FieldKind.Flag),
         new("noted", "State", "Has a note or price", FieldKind.Flag),
+        new("unobtainable", "State", "Unobtainable", FieldKind.Flag, "Items that can no longer be come by: demigod items, prophecy and other retired league uniques, and bases whose league or recipe is gone. Apart from demigod and other prize items, ones this server still gives out do not count."),
         new("anything", "State", "Any item", FieldKind.Flag, "Every item: for a rule that catches what is left. Give it a high number, so that it is tried last."),
 
         new("gemkind", "Gems", "Gem kind", FieldKind.Pick, "Normal: not Vaal, transfigured, Awakened, exceptional or Trarthan.", List("normal=Normal", "vaal=Vaal", "transfigured=Transfigured",
@@ -97,11 +101,13 @@ public static class Fields
         new("stat", "Modifiers", "Modifier value", FieldKind.Stat, "A modifier line and what it adds up to on the item, catalysts and the like included. Two numbers (Adds # to #) count as their average. A line with a minus (-9% to...) has a negative value: use at most. For what a timeless jewel says, use the search."),
         new("enchant", "Modifiers", "Enchantment from", FieldKind.Pick, "", List("tailoring=Tailoring Orb", "tempering=Tempering Orb", "labyrinth=Labyrinth", "anoint=Anointment",
             "flask=Instilling or Enkindling Orb", "other=Anything else"), Many: true),
+        new("affixes", "Modifiers", "Total modifiers", FieldKind.Number, "Prefixes and suffixes together; for a unique, its explicit modifiers. Implicits and enchantments do not count."),
         new("prefixes", "Modifiers", "Prefixes", FieldKind.Number),
         new("suffixes", "Modifiers", "Suffixes", FieldKind.Number),
         new("openprefixes", "Modifiers", "Open prefixes", FieldKind.Number, "How many more prefixes a rare of this base can take (a flask: a magic one)."),
         new("opensuffixes", "Modifiers", "Open suffixes", FieldKind.Number, "How many more suffixes a rare of this base can take (a flask: a magic one)."),
         new("implicits", "Modifiers", "Implicit modifiers", FieldKind.Number),
+        new("legacy", "Modifiers", "Has a legacy modifier", FieldKind.Flag, "An affix that nothing gives any more, a value the modifier can no longer roll, or a unique from before its modifiers were changed. Enchantments are not looked at."),
         new("crafted", "Modifiers", "Has a crafted modifier", FieldKind.Flag),
         new("veiled", "Modifiers", "Has a veiled modifier", FieldKind.Flag),
 
@@ -140,8 +146,13 @@ public sealed class Condition
     /// <summary>The search text, for a Text field.</summary>
     public string Text = "";
     public List<string> Values = [];
+    /// <summary>What a Count counts. Not another Count.</summary>
+    public List<Condition> Conditions = [];
 
-    public Condition Copy() => new() { Field = Field, Not = Not, Match = Match, Compare = Compare, A = A, B = B, Text = Text, Values = [.. Values] };
+    public Condition Copy() => new() { Field = Field, Not = Not, Match = Match, Compare = Compare, A = A, B = B, Text = Text, Values = [.. Values], Conditions = [.. Conditions.Select(c => c.Copy())] };
+
+    /// <summary>These conditions and the ones inside them.</summary>
+    public static IEnumerable<Condition> Each(IEnumerable<Condition> conditions) => conditions.SelectMany(c => c.Conditions.Prepend(c));
 
     public JsonObject Write()
     {
@@ -154,6 +165,7 @@ public sealed class Condition
         if (B != 0 && double.IsFinite(B)) o["b"] = B;
         if (Text.Length > 0) o["t"] = Text;
         if (Values.Count > 0) o["v"] = new JsonArray([.. Values.Select(v => (JsonNode)JsonValue.Create(v))]);
+        if (Conditions.Count > 0) o["if"] = new JsonArray([.. Conditions.Select(c => (JsonNode)c.Write())]);
         return o;
     }
 
@@ -165,10 +177,14 @@ public sealed class Condition
         if (match is < 0 or > (int)Match.Exactly || compare is < 0 or > (int)Compare.Between) return null;
         List<string> values = [.. (o["v"] as JsonArray ?? []).Select(Json.Text).OfType<string>().Where(v => v.Length is > 0 and <= Rule.MaxText).Distinct().Take(Rule.MaxValues)];
         if (Fields.Of(field)!.Options is { } options && values.Any(v => options.All(p => p.Value != v))) return null;
+        // One it does not know would change what the others add up to.
+        List<Condition?> counted = Fields.Of(field)!.Kind == FieldKind.Count ? [.. (o["if"] as JsonArray ?? []).Select(Read)] : [];
+        if (counted.Count > Rule.MaxConditions || counted.Any(c => c is null || Fields.Of(c.Field)!.Kind == FieldKind.Count)) return null;
         return new()
         {
             Field = field, Not = Json.Flag(o, "not"), Match = (Match)match, Compare = (Compare)compare,
             A = Json.Number(o, "a"), B = Json.Number(o, "b"), Text = Json.Cut(Json.Text(o, "t") ?? "", Rule.MaxText), Values = values,
+            Conditions = [.. counted.OfType<Condition>()],
         };
     }
 
@@ -177,6 +193,8 @@ public sealed class Condition
     {
         { Kind: FieldKind.Text } when string.IsNullOrWhiteSpace(Text) => "type what to search for",
         { Kind: FieldKind.Pick or FieldKind.Search or FieldKind.Modifier or FieldKind.Stat } when Values.Count == 0 => "choose at least one",
+        { Kind: FieldKind.Count } when Conditions.Count == 0 => "add conditions to it",
+        { Kind: FieldKind.Count } when Conditions.FirstOrDefault(c => c.Missing() is not null) is { } c => $"{Fields.Of(c.Field)!.Label}: {c.Missing()}",
         _ => null,
     };
 }

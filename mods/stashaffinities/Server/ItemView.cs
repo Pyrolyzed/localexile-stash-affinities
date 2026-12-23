@@ -31,6 +31,8 @@ public sealed class ItemView
     readonly Lazy<(int Armour, int Evasion, int Shield, int Ward)?> _defences;
     readonly Lazy<string?> _unique;
     readonly Lazy<(int Str, int Dex, int Int)?> _needs;
+    readonly Lazy<(bool? Is, string Why)> _legacy;
+    readonly Lazy<(bool? Is, string Why)> _unobtainable;
 
     public ItemView(Source source, Item item)
     {
@@ -51,6 +53,8 @@ public sealed class ItemView
         _defences = new(Defences);
         _needs = new(() => _type is { } worn && _gem is null ? ItemModStats.AttributeRequirements(source.Items, item, worn) : null);
         _unique = new(() => item is { Rarity: ItemRarity.Unique, Identified: true } ? source.Uniques.NameOf(item) : null);
+        _legacy = new(() => Legacy.Of(source, item));
+        _unobtainable = new(() => (Unobtainable.Is(source, item), ""));
     }
 
     // The item's modifiers with the values its tooltip shows: catalysts, and what raises its other modifiers, included. The
@@ -99,20 +103,39 @@ public sealed class ItemView
 
     /// <summary>Whether the item is what the condition asks, and what it has instead. A condition that says nothing yet, or a
     /// search that cannot be read, is never met, not even turned around.</summary>
-    public (bool Met, string Has) Check(Condition condition, Search? search, Patience patience)
+    public (bool Met, string Has) Check(Condition condition, Func<Condition, Search?> searches, Patience patience) =>
+        Judge(condition, searches, patience) is var (met, has) ? (met == true, has) : default;
+
+    // Null where it cannot be said, turned around or not.
+    (bool? Met, string Has) Judge(Condition condition, Func<Condition, Search?> searches, Patience patience)
     {
-        if (condition.Missing() is not null || Fields.Of(condition.Field) is not { } field) return (false, "");
+        if (condition.Missing() is not null || Fields.Of(condition.Field) is not { } field) return (null, "");
         var (met, has) = field.Kind switch
         {
-            FieldKind.Text => (search?.In(field.Id == "details" ? _details.Value : _text.Value, patience), ""),
+            FieldKind.Count => Count(condition, searches, patience),
+            FieldKind.Text => (searches(condition)?.In(field.Id == "details" ? _details.Value : _text.Value, patience), ""),
+            FieldKind.Number when !_item.Identified && field.Id is "affixes" or "prefixes" or "suffixes" or "openprefixes" or "opensuffixes" => (null, "unidentified"),
             FieldKind.Number => Compare(condition, Number(field.Id)),
+            FieldKind.Flag when field.Id == "legacy" => _legacy.Value,
+            FieldKind.Flag when field.Id == "unobtainable" => _unobtainable.Value,
             // What an unidentified item's modifiers are is not known.
             FieldKind.Flag => (Flag(field.Id) || _item.Identified || field.Id is not ("crafted" or "veiled") ? Flag(field.Id) : null, ""),
             FieldKind.Modifier => Affix(condition),
             FieldKind.Stat => Stat(condition),
             _ => Pick(condition, field),
         };
-        return (met is bool known && known != condition.Not, has);
+        return (met is bool known ? known != condition.Not : null, has);
+    }
+
+    // Of the conditions inside, how many are met. Those that cannot be said matter only where they could tip it.
+    (bool?, string) Count(Condition c, Func<Condition, Search?> searches, Patience patience)
+    {
+        var each = c.Conditions.Select(i => Judge(i, searches, patience).Met).ToList();
+        int met = each.Count(m => m == true), most = met + each.Count(m => m is null);
+        bool? result = Compare(c, met).Item1;
+        for (int n = met + 1; n <= most; n++)
+            if (Compare(c, n).Item1 != result) result = null;
+        return (result, $"{(most > met ? $"{met} to {most}" : $"{met}")} of {each.Count}");
     }
 
     static (bool?, string) Compare(Condition c, double? number)
@@ -262,6 +285,7 @@ public sealed class ItemView
             "sockets" => _item.Sockets.Count, "links" => LargestLink(),
             "red" => Sockets(SocketColour.Red), "green" => Sockets(SocketColour.Green), "blue" => Sockets(SocketColour.Blue),
             "white" => Sockets(SocketColour.White), "abyssal" => Sockets(SocketColour.Abyss),
+            "affixes" => affixes ? Affixes().Count() : _item is { Rarity: ItemRarity.Unique, Identified: true } ? _mods.Count(m => m.Mod.Section == ModSection.Explicit) : null,
             "prefixes" => affixes ? Side(ItemRolls.Prefix) : null, "suffixes" => affixes ? Side(ItemRolls.Suffix) : null,
             "openprefixes" => affixes ? Math.Max(0, MostAffixes().Prefix - Side(ItemRolls.Prefix)) : null,
             "opensuffixes" => affixes ? Math.Max(0, MostAffixes().Suffix - Side(ItemRolls.Suffix)) : null,
@@ -351,7 +375,7 @@ public sealed class ItemView
         void If(bool when, string line) { if (when) Line(line); }
         void Rated(string label, double? value) { if (value is > 0) Line($"{label}: {Json.Show(value.Value)}"); }
 
-        If(_type is not null, $"Item Class: {_source.Catalogue.ClassName(_type!)}");
+        if (_type is not null) Line($"Item Class: {_source.Catalogue.ClassName(_type)}");
         Line($"Rarity: {(_gem is not null ? "Gem" : HasRarity ? _item.Rarity.ToString() : "Currency")}");
         Line(Name);
         If(Name != BaseName, BaseName);

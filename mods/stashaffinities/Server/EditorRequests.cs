@@ -84,7 +84,7 @@ public sealed class EditorRequests(IClientChannel channel, Action<string> log)
     {
         var catalogue = Source.For(Player).Catalogue;
         var labels = new Dictionary<string, string>();
-        foreach (var condition in rule.Conditions)
+        foreach (var condition in Condition.Each(rule.Conditions))
             if (Fields.Of(condition.Field) is { Options: null } field)
                 foreach (string value in condition.Values)
                     if (catalogue.LabelFor(field.Id, value) is var label && label != value) labels[$"{field.Id}:{value}"] = label;

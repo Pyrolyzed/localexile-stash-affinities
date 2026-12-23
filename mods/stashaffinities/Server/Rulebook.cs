@@ -9,14 +9,14 @@ namespace StashAffinities;
 public sealed class ReadyRule(Rule rule, Patience patience)
 {
     public Rule Rule { get; } = rule;
-    readonly Dictionary<Condition, Search> _searches = rule.Conditions.Where(c => Fields.Of(c.Field)?.Kind == FieldKind.Text && c.Missing() is null)
+    readonly Dictionary<Condition, Search> _searches = Condition.Each(rule.Conditions).Where(c => Fields.Of(c.Field)?.Kind == FieldKind.Text && c.Missing() is null)
         .ToDictionary(c => c, c => new Search(c.Text));
 
     public string? Error => _searches.Values.Select(s => s.Error ?? (s.TooSlow ? "a search takes too long, so the rule rests for a while; make its regex simpler" : null)).FirstOrDefault(e => e is not null);
 
     public bool Takes(ItemView item) => Rule is { Enabled: true, Conditions.Count: > 0, Tabs.Count: > 0 } && Rule.Conditions.All(c => Check(item, c).Met);
 
-    public (bool Met, string Has) Check(ItemView item, Condition condition) => item.Check(condition, _searches.GetValueOrDefault(condition), patience);
+    public (bool Met, string Has) Check(ItemView item, Condition condition) => item.Check(condition, _searches.GetValueOrDefault, patience);
 }
 
 /// <summary>A stash's rules, saved with it: an account's stash has its own in every league, a guild's is shared.</summary>

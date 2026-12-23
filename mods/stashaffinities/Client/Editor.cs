@@ -32,6 +32,8 @@ public sealed class Editor(Action<JsonObject> send, Action<string> copy, Func<st
     string? _chosen;
     string _status = "", _rulesFilter = "";
     bool _problem, _deleting, _addingTab, _addingField;
+    // The count a condition is being added to; none, the rule itself.
+    Condition? _addingTo;
     string _tabFilter = "", _fieldFilter = "";
     bool _focusNew;
     // Widths that follow the window's.
@@ -476,7 +478,7 @@ public sealed class Editor(Action<JsonObject> send, Action<string> copy, Func<st
         theme.Heading(d, "Send to these tabs, the first with room");
         changed |= Tabs(d, s, rule);
         theme.Heading(d, "Items that meet all of these");
-        changed |= Conditions(d, s, rule);
+        changed |= Conditions(d, s, rule.Conditions, null);
         d.EndDisabled();
         if (changed) Keep(rule);
 
@@ -537,13 +539,14 @@ public sealed class Editor(Action<JsonObject> send, Action<string> copy, Func<st
     static readonly string[] Is = ["is", "is not"], Has = ["has", "does not have"], Matches = ["matches", "does not match"],
         Several = ["any of", "all of", "exactly", "none of"], Compares = ["at least", "more than", "at most", "less than", "exactly", "between"];
 
-    bool Conditions(IOverlayDraw d, float s, Rule rule)
+    // The rule's, or those in one of its counts.
+    bool Conditions(IOverlayDraw d, float s, List<Condition> conditions, Condition? count)
     {
         bool changed = false;
         int removed = -1;
-        for (int i = 0; i < rule.Conditions.Count; i++)
+        for (int i = 0; i < conditions.Count; i++)
         {
-            var c = rule.Conditions[i];
+            var c = conditions[i];
             if (Fields.Of(c.Field) is not { } field) continue;
             d.PushId(i);
             d.BeginTable("condition", 3, OverlayTableFlags.SizingFixedFit);
@@ -558,34 +561,51 @@ public sealed class Editor(Action<JsonObject> send, Action<string> copy, Func<st
             d.TableNextColumn();
             changed |= One(d, s, c, field, () => { if (Theme.Danger(d, "Remove###remove", -1)) removed = i; });
             d.EndTable();
+            if (field.Kind == FieldKind.Count)
+            {
+                d.Indent(CountIndent * s);
+                d.TextDisabled(c.Conditions.Count == 1 ? "of this condition:" : $"of these {c.Conditions.Count} conditions:");
+                d.PushId("counted");
+                changed |= Conditions(d, s, c.Conditions, c);
+                d.PopId();
+                d.Unindent(CountIndent * s);
+            }
             d.Separator();
             d.PopId();
         }
         if (removed >= 0)
         {
-            rule.Conditions.RemoveAt(removed);
+            conditions.RemoveAt(removed);
             _finding = null;
             changed = true;
         }
-        if (d.Button(_addingField ? "Close###addfield" : "Add a condition###addfield", AddWidth * s)) (_addingField, _fieldFilter) = (!_addingField, "");
-        if (!_addingField) return changed;
+        bool adding = _addingField && ReferenceEquals(_addingTo, count);
+        if (d.Button(adding ? "Close###addfield" : count is null ? "Add a condition###addfield" : "Add to the count###addfield", AddWidth * s))
+        {
+            (_addingField, _addingTo, _fieldFilter) = (!adding, count, "");
+            // The count is the draft's, so the rule becomes one.
+            changed |= count is not null && !adding;
+            adding = !adding;
+        }
+        if (!adding) return changed;
         d.SameLine();
         d.SetNextItemWidth(-1);
         d.InputText("###fieldfilter", ref _fieldFilter, "What to look at", 60);
         d.BeginChild("fields", 0, 300 * s, OverlayChildFlags.Borders);
-        foreach (var group in Fields.All.GroupBy(f => f.Group))
+        foreach (var group in Fields.All.Where(f => count is null || f.Kind != FieldKind.Count).GroupBy(f => f.Group))
         {
             var fields = group.Where(f => $"{f.Group} {f.Label} {f.Help}".Contains(_fieldFilter.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
             if (fields.Count == 0) continue;
             theme.Group(d, group.Key);
             foreach (var field in fields)
             {
-                if (d.Selectable($"{field.Label}###field_{field.Id}") && rule.Conditions.Count < Rule.MaxConditions)
+                if (d.Selectable($"{field.Label}###field_{field.Id}") && conditions.Count < Rule.MaxConditions)
                 {
-                    var added = new Condition { Field = field.Id };
-                    rule.Conditions.Add(added);
+                    var added = new Condition { Field = field.Id, A = field.Kind == FieldKind.Count ? 1 : 0 };
+                    conditions.Add(added);
                     changed = true;
-                    _addingField = false;
+                    // A count is of no use empty.
+                    (_addingField, _addingTo, _fieldFilter) = (field.Kind == FieldKind.Count, added, "");
                     if (field.Kind is FieldKind.Search or FieldKind.Modifier or FieldKind.Stat) Find(added);
                 }
                 Theme.Help(d, field.Help);
@@ -595,7 +615,7 @@ public sealed class Editor(Action<JsonObject> send, Action<string> copy, Func<st
         return changed;
     }
 
-    const float RemoveWidth = 90, AddWidth = 160;
+    const float RemoveWidth = 90, AddWidth = 160, CountIndent = 26;
 
     // In the middle column. The last is filled right after the first line, so that its button stands beside that.
     bool One(IOverlayDraw d, float s, Condition c, Field field, Action remove)
@@ -631,7 +651,7 @@ public sealed class Editor(Action<JsonObject> send, Action<string> copy, Func<st
                 changed |= d.InputText("###text", ref c.Text, "word \"two words\" !without regex.*", Rule.MaxText).Changed;
                 if (!string.IsNullOrWhiteSpace(c.Text) && ErrorOf(c.Text) is { } error) d.TextWrapped(error, Theme.Red);
                 break;
-            case FieldKind.Number:
+            case FieldKind.Number or FieldKind.Count:
                 changed |= Numbers(d, s, c);
                 d.TableNextColumn();
                 remove();
@@ -745,7 +765,7 @@ public sealed class Editor(Action<JsonObject> send, Action<string> copy, Func<st
 
     void AskNames(Rule rule)
     {
-        if (_loading || !_answered || !_named.Add(rule.Id) || rule.Conditions.All(c => Fields.Of(c.Field) is not { Options: null } || c.Values.All(v => _labels.ContainsKey($"{c.Field}:{v}")))) return;
+        if (_loading || !_answered || !_named.Add(rule.Id) || Condition.Each(rule.Conditions).All(c => Fields.Of(c.Field) is not { Options: null } || c.Values.All(v => _labels.ContainsKey($"{c.Field}:{v}")))) return;
         Ask(new() { ["q"] = "labels", ["kind"] = _kind, ["rule"] = rule.Write() });
     }
 

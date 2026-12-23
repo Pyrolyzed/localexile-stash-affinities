@@ -1,0 +1,25 @@
+{
+  "id": "stashaffinities",
+  "name": "Stash Affinities",
+  "description": "Your own stash tab affinities: rules with priorities that send Ctrl+clicked items to the tabs you choose, by base type, item class, influence, gem kind, modifier tier, links, rolls, regex search and more.",
+  "author": "Pyrolyzed",
+  "version": "1.1.0",
+  "compatibleClientVersions": ["0.9.0-beta", "0.9.1-beta", "0.9.1-main.202612221910"],
+  "kind": "feature",
+  "depends": ["Game"],
+  "leagues": "all",
+  "enabled": true,
+  "nativeClient": {
+    "required": false,
+    "sdkVersionRange": ">=1.7.0 <2.0.0",
+    "supportedBuilds": ["3.29.3d", "3.29.3c"],
+    "assembly": "stashaffinities.Client.dll",
+    "overlays": [],
+    "replaces": [],
+    "rawAccess": false,
+    "customOpcodes": [],
+    "gealBuiltins": [],
+    "customControls": [],
+    "contentRegistries": []
+  }
+}
